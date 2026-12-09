@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- PB Master: Kette aus drei Gliedern, darüber die Kurve, die zum Ziel steigt. -->
+  <rect x="4" y="4" width="248" height="248" rx="56" fill="#111111"/>
+  <rect x="4.5" y="4.5" width="247" height="247" rx="55.5" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
+  <g fill="none" stroke="#8c93ff" stroke-width="12" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="52" y="160" width="36" height="36" rx="10"/>
+    <rect x="110" y="160" width="36" height="36" rx="10"/>
+    <rect x="168" y="160" width="36" height="36" rx="10"/>
+    <path d="M56 124 C 90 124, 100 92, 128 92 S 170 64, 200 60"/>
+  </g>
+</svg>
