@@ -17,7 +17,7 @@
 # Kit oder Designsystem eines Plugins weicht vom Stand in FH Master ab - gebaut wird gegen den Stand in FH Master.
 import argparse, hashlib, os, re, sys
 
-PROJECTS = r"D:\Claude Projekte"
+PROJECTS = os.environ.get("FH_MODULES_DIR", r"D:\Claude Projekte")
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 MODULES = [

@@ -210,7 +210,7 @@ namespace pbm
                     std::unique_ptr<AudioFormatReader> r (fm.createReaderFor (file));
                     if (r == nullptr) continue;
                     // lautester Teil: ganze Datei (bis 10 min), die Analyse gewichtet laute Stellen über das Gating
-                    const int n = (int) jmin<int64> (r->lengthInSamples, (int64) (r->sampleRate * 600.0));
+                    const int n = (int) std::min<int64> (r->lengthInSamples, (int64) (r->sampleRate * 600.0));
                     AudioBuffer<float> b (2, jmax (1, n));
                     r->read (&b, 0, n, 0, true, true);
                     auto f = analyse (b, r->sampleRate);
@@ -409,7 +409,7 @@ namespace pbm
                 finished.fetch_add (1);
                 return;
             }
-            const int n = (int) jmin<int64> (r->lengthInSamples, (int64) (r->sampleRate * 600.0));
+            const int n = (int) std::min<int64> (r->lengthInSamples, (int64) (r->sampleRate * 600.0));
             AudioBuffer<float> b (2, n);
             r->read (&b, 0, n, 0, true, true);
             auto features = analyse (b, r->sampleRate);

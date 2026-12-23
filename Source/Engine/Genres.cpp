@@ -245,7 +245,9 @@ namespace pbm
     std::vector<Target> loadCustomTargets()
     {
         std::vector<Target> list;
-        for (auto& f : customTargetFolder().findChildFiles (File::findFiles, false, "*.pbtarget"))
+        auto files = customTargetFolder().findChildFiles (File::findFiles, false, "*.pbtarget");
+        files.sort();
+        for (auto& f : files)
         {
             auto x = XmlDocument::parse (f);
             if (x == nullptr || ! x->hasTagName ("PBTARGET"))
