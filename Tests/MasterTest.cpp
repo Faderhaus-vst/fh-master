@@ -225,9 +225,9 @@ namespace
                 std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (juce::File (path)));
                 if (rd == nullptr) { std::printf ("nicht lesbar: %s\n", path.toRawUTF8()); continue; }
                 rate = rd->sampleRate;
-                const int len = (int) juce::jmin<juce::int64> (rd->lengthInSamples, (juce::int64) (rate * 12.0));
+                const int len = (int) std::min<juce::int64> (rd->lengthInSamples, (juce::int64) (rate * 12.0));
                 juce::AudioBuffer<float> b (2, len);
-                rd->read (&b, 0, len, juce::jmax<juce::int64> (0, (juce::int64) (rd->lengthInSamples * 0.4) - len / 2), true, true);
+                rd->read (&b, 0, len, std::max<juce::int64> (0, (juce::int64) (rd->lengthInSamples * 0.4) - len / 2), true, true);
                 items.push_back ({ juce::File (path).getFileNameWithoutExtension().substring (0, 24), b });
                 rates.push_back (rate);
             }
