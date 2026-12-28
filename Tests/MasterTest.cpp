@@ -1,6 +1,7 @@
 // Messprogramm für PB Master - läuft im Release-CI, Release nur wenn alles grün ist.
 #include "MasterDsp.h"
 #include "PbTest.h"
+#include <juce_audio_formats/juce_audio_formats.h>
 #include "Engine/Assistant.h"
 #include "Engine/Embedded.h"
 #include "Engine/TestMaterial.h"
@@ -174,6 +175,165 @@ namespace
             dsp.process (part, s, st);
         }
     }
+
+    /** Klangtreue-Studie (PBM_KLANG = Dateien, mit ";" getrennt, oder "test"): was macht der Vorschlag des Assistenten mit der
+        Tonbalance? Kurve Ausgang minus Eingang (1/3 Oktave, Pegel herausgerechnet), je Bereich, mit jedem Modul einzeln weggelassen. */
+    struct Shift { std::array<float, Features::numBands> band {}; float worst = 0.0f, worstHz = 0.0f, rms = 0.0f, width = 0.0f, plr = 0.0f, lufs = 0.0f; };
+
+    Shift toneShift (const Features& a, const Features& b)
+    {
+        Shift s;
+        Curve d {};
+        for (int i = 0; i < numPoints; ++i)
+            d[(size_t) i] = b.tonal[(size_t) i] - a.tonal[(size_t) i];
+        static const double edges[Features::numBands + 1] = { 20.0, 60.0, 250.0, 800.0, 3000.0, 8000.0, 20000.0 };
+        for (int k = 0; k < Features::numBands; ++k)
+            s.band[(size_t) k] = curveMean (d, edges[k], edges[k + 1]);
+        double sum = 0.0; int n = 0;
+        for (int i = 0; i < numPoints; ++i)
+            if (tonePointCounts (a, i))
+            {
+                if (std::abs (d[(size_t) i]) > s.worst) { s.worst = std::abs (d[(size_t) i]); s.worstHz = (float) pointHz (i); }
+                sum += d[(size_t) i] * d[(size_t) i]; ++n;
+            }
+        s.rms = (float) std::sqrt (sum / juce::jmax (1, n));
+        s.width = b.widthDb - a.widthDb;
+        s.plr = b.plrDb - a.plrDb;
+        s.lufs = b.integratedLufs;
+        return s;
+    }
+
+    void printShift (const juce::String& label, const Shift& s)
+    {
+        std::printf ("   %-26s sub %+5.1f bass %+5.1f tm %+5.1f mit %+5.1f prae %+5.1f luft %+5.1f | max %4.1f @%5.0f rms %4.1f | breite %+5.1f plr %+5.1f lufs %6.1f\n",
+                     label.toRawUTF8(), s.band[0], s.band[1], s.band[2], s.band[3], s.band[4], s.band[5], s.worst, s.worstHz, s.rms, s.width, s.plr, s.lufs);
+    }
+
+    void toneStudy (const juce::String& what)
+    {
+        const auto env = [] (const char* name, int def) { const auto v = juce::SystemStats::getEnvironmentVariable (name, {}); return v.isEmpty() ? def : v.getIntValue(); };
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        std::vector<std::pair<juce::String, juce::AudioBuffer<float>>> items;
+        double rate = sr;
+        std::vector<double> rates;
+        if (what == "test")
+            for (int s = 0; s < testmaterial::numStyles; ++s) { items.push_back ({ testmaterial::styleName (s), testmaterial::make (s, sr, 12.0) }); rates.push_back (sr); }
+        else
+            for (auto& path : juce::StringArray::fromTokens (what, ";", {}))
+            {
+                std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (juce::File (path)));
+                if (rd == nullptr) { std::printf ("nicht lesbar: %s\n", path.toRawUTF8()); continue; }
+                rate = rd->sampleRate;
+                const int len = (int) juce::jmin<juce::int64> (rd->lengthInSamples, (juce::int64) (rate * 12.0));
+                juce::AudioBuffer<float> b (2, len);
+                rd->read (&b, 0, len, juce::jmax<juce::int64> (0, (juce::int64) (rd->lengthInSamples * 0.4) - len / 2), true, true);
+                items.push_back ({ juce::File (path).getFileNameWithoutExtension().substring (0, 24), b });
+                rates.push_back (rate);
+            }
+        for (size_t it = 0; it < items.size(); ++it)
+        {
+            const auto& audio = items[it].second;
+            const double r = rates[it];
+            if (env ("PBM_PRESETS", 0) != 0)   // Werks-Presets "Streaming Clean" und "Loud & Punchy" (Werte wie in Plugin.cpp)
+            {
+                const auto preset = [&] (const char* name, std::initializer_list<const char*> ids, const std::function<void (TestChain&)>& fill)
+                {
+                    TestChain c (ids);
+                    fill (c);
+                    const auto y = render (audio, r, c.types, c.values);
+                    printShift (items[it].first.substring (0, 12) + " " + name, toneShift (analyse (audio, r), analyse (y, r)));
+                };
+                const auto bands = [] (TestChain& c, std::array<float, 4> thr, std::array<float, 4> ratio, float range)
+                {
+                    useMultibandBands (c, 1.0f, 0.0f);
+                    for (int b = 0; b < 4; ++b)
+                    {
+                        c.set ("mb", ("b" + juce::String (b + 1) + "thr").toRawUTF8(), thr[(size_t) b]);
+                        c.set ("mb", ("b" + juce::String (b + 1) + "ratio").toRawUTF8(), ratio[(size_t) b]);
+                        c.set ("mb", ("b" + juce::String (b + 1) + "range").toRawUTF8(), range);
+                    }
+                };
+                preset ("Standard", { "eq", "mb", "img", "clip", "max" }, [] (TestChain&) {});
+                preset ("Streaming", { "eq", "mb", "clip", "max" }, [&] (TestChain& c)
+                {
+                    bands (c, { -26, -24, -24, -28 }, { 1.4f, 1.4f, 1.4f, 1.4f }, -1.0f);
+                    c.set ("clip", "knee", 0.6f); c.set ("clip", "drive", 1.5f); c.set ("clip", "autogain", 1); c.set ("clip", "os", 2); c.set ("clip", "preserve", 0.5f);
+                    c.set ("max", "gain", 6); c.set ("max", "output", -1);
+                });
+                preset ("Loud", { "eq", "low", "mb", "clip", "max" }, [&] (TestChain& c)
+                {
+                    c.set ("low", "contrast", 15);
+                    bands (c, { -24, -22, -22, -26 }, { 2, 2, 2, 2 }, -1.5f);
+                    c.set ("clip", "knee", 0.5f); c.set ("clip", "drive", 3); c.set ("clip", "autogain", 1); c.set ("clip", "os", 2); c.set ("clip", "preserve", 0.5f);
+                    c.set ("max", "gain", 8); c.set ("max", "output", -0.3f); c.set ("max", "softclip", 10); c.set ("max", "character", 3);
+                });
+                continue;
+            }
+            for (int intensity = env ("PBM_FROM", 2); intensity <= env ("PBM_TO", 2); ++intensity)
+            {
+                AssistantOptions o;
+                o.intensity = intensity;
+                o.loudness = (Loudness) env ("PBM_LOUD", 0);
+                o.genre = env ("PBM_GENRE", -1);   // -1 = erkennen
+                auto p = propose (audio, r, o);
+                if (! p.valid) { std::printf ("%s: kein Vorschlag\n", items[it].first.toRawUTF8()); continue; }
+                // PBM_SET="mb.b1used=0;low.contrast=20;-clar": Vorschlag von Hand ändern (fehlende Module kommen vor den Clipper), Gain neu treffen
+                if (const auto set = juce::SystemStats::getEnvironmentVariable ("PBM_SET", {}); set.isNotEmpty())
+                {
+                    for (auto& e : juce::StringArray::fromTokens (set, ";", {}))
+                    {
+                        const int t = moduleIndex (e.startsWithChar ('-') ? e.substring (1) : e.upToFirstOccurrenceOf (".", false, false));
+                        const auto at = std::find (p.order.begin(), p.order.end(), t);
+                        if (e.startsWithChar ('-')) { if (at != p.order.end()) p.order.erase (at); continue; }
+                        const int i = modules()[(size_t) t].indexOf (e.fromFirstOccurrenceOf (".", false, false).upToFirstOccurrenceOf ("=", false, false));
+                        if (i < 0) { std::printf ("unbekannt: %s\n", e.toRawUTF8()); continue; }
+                        p.values[(size_t) t][(size_t) i] = e.fromFirstOccurrenceOf ("=", false, false).getFloatValue();
+                        if (at == p.order.end()) p.order.insert (std::find (p.order.begin(), p.order.end(), moduleIndex ("clip")), t);
+                    }
+                    auto& gain = p.values[(size_t) moduleIndex ("max")][(size_t) modules()[(size_t) moduleIndex ("max")].indexOf ("gain")];
+                    for (int pass = 0; pass < 5; ++pass)
+                        gain = juce::jlimit (0.0f, 24.0f, gain + 1.2f * (p.targetLufs - analyse (render (audio, r, p.order, p.values), r).integratedLufs));
+                }
+                if (env ("PBM_VALUES", 0) != 0)
+                    for (auto t : p.order)
+                        for (size_t i = 0; i < p.values[(size_t) t].size(); ++i)
+                            if (std::abs (p.values[(size_t) t][i] - modules()[(size_t) t].params[i].def) > 1.0e-4f)
+                                std::printf ("     %s.%s=%.2f\n", modules()[(size_t) t].id.toRawUTF8(), modules()[(size_t) t].params[i].id.toRawUTF8(), p.values[(size_t) t][i]);
+                juce::StringArray chain;
+                for (auto t : p.order) chain.add (modules()[(size_t) t].id);
+                std::printf ("%s | Intensitaet %d | %s (%.0f %%) | %.1f LUFS PLR %.1f | %s\n", items[it].first.toRawUTF8(), intensity, p.target.nameKey.toRawUTF8(),
+                             p.genre >= 0 ? 100.0f * p.detection.score[(size_t) p.genre] : 0.0f, p.before.integratedLufs, p.before.plrDb, chain.joinIntoString (" ").toRawUTF8());
+                // Einschwingen der Module auslassen: erste 2 s zaehlen nicht
+                const int skip = (int) (2.0 * r);
+                const auto part = [&] (const juce::AudioBuffer<float>& b, int n)
+                {
+                    juce::AudioBuffer<float> x (2, n);
+                    for (int ch = 0; ch < 2; ++ch) x.copyFrom (ch, 0, b, ch, skip, n);
+                    return analyse (x, r);
+                };
+                const auto full = render (audio, r, p.order, p.values);
+                if (const auto out = juce::SystemStats::getEnvironmentVariable ("PBM_OUT", {}); out.isNotEmpty())   // Ergebnis als WAV ablegen
+                {
+                    const juce::File f (out + "-" + juce::String (it) + "-" + juce::String (intensity) + ".wav");
+                    f.deleteFile();
+                    juce::WavAudioFormat wav;
+                    if (std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), r, 2, 32, {}, 0)); w != nullptr)
+                        w->writeFromAudioSampleBuffer (full, 0, full.getNumSamples());
+                }
+                const int n = full.getNumSamples() - skip;
+                const auto ref = part (audio, n);
+                printShift ("GANZE KETTE", toneShift (ref, part (full, n)));
+                if (env ("PBM_SPLIT", 1) != 0)
+                    for (auto t : p.order)
+                    {
+                        const auto solo = render (audio, r, { t }, p.values);
+                        const int m = juce::jmin (n, solo.getNumSamples() - skip);
+                        printShift ("nur " + modules()[(size_t) t].id, toneShift (part (audio, m), part (solo, m)));
+                    }
+            }
+        }
+    }
 }
 
 int main()
@@ -181,6 +341,12 @@ int main()
     std::setvbuf (stdout, nullptr, _IONBF, 0);   // bei Absturz steht die letzte Zeile im Log
     // Eingebettete Plugins sind ganze pb::Processor (Parameterbaum mit Timer, Wörterbuch): Message-Thread nötig
     const juce::ScopedJuceInitialiser_GUI juceInit;
+
+    if (const auto klang = juce::SystemStats::getEnvironmentVariable ("PBM_KLANG", {}); klang.isNotEmpty())
+    {
+        toneStudy (klang);
+        return 0;
+    }
 
     pbtest::Report r ("PB Master");
 
@@ -367,6 +533,19 @@ int main()
         r.check (load < 35.0, "CPU: Assistenten-Kette unter 35 % eines Kerns (" + juce::String (load, 1) + " %)");
     }
 
+    // Host-IDs: jede nur einmal (doppelte IDs: falsche Automation, Audio Unit fällt durch auval)
+    {
+        juce::StringArray ids { "bypass", "input", "output", "gainmatch", "dither", "shaping", "autoblank", "mono", "reference", "refmatch" }, twice;
+        for (auto& m : modules())
+        {
+            juce::StringArray own { posId (m), onId (m), soloId (m) };
+            for (auto& p : m.params) own.add (paramId (m, p));
+            for (auto& id : own)
+                if (! ids.addIfNotAlreadyThere (id)) twice.add (id);
+        }
+        r.check (twice.isEmpty(), "Host-Parameter: " + juce::String (ids.size()) + " IDs, keine doppelt " + twice.joinIntoString (", "));
+    }
+
     // 1h) Eingebettete Plugins: volle Parameter, Werte aus dem Feld wirken
     {
         // Eingebettete Plugins (ganze PB-Plugins): volle Parameterliste, Werte aus dem Feld wirken
@@ -546,8 +725,71 @@ int main()
             r.check (std::abs (fa.integratedLufs - p.targetLufs) <= 0.5f,
                      juce::String ("Assistent ") + testmaterial::styleName (s) + ": Streaming-Ziel -14 LUFS getroffen (" + juce::String (fa.integratedLufs, 2) + ")");
             r.check (fa.truePeakDb <= p.ceilingDb + 0.3f, juce::String ("Assistent ") + testmaterial::styleName (s) + ": True Peak unter -1 dB (+0,3 Messrand)");
-            r.check (tonalDistance (fa, p.target) < tonalDistance (p.before, p.target),
-                     juce::String ("Assistent ") + testmaterial::styleName (s) + ": Tonbalance näher am Ziel");
+            // Ausgewogen lässt den Ton fast stehen (Klangtreue unten) - nicht weiter weg vom Ziel; "Verwandelnd" zieht wirklich hin
+            r.check (tonalDistance (fa, p.target) < tonalDistance (p.before, p.target) + 0.2f,
+                     juce::String ("Assistent ") + testmaterial::styleName (s) + ": Tonbalance nicht weiter weg vom Ziel");
+            o.intensity = 4;
+            const auto p4 = propose (audio, sr, o);
+            const auto f4 = analyse (render (audio, sr, p4.order, p4.values), sr);
+            r.check (tonalDistance (f4, p4.target) < tonalDistance (p4.before, p4.target),
+                     juce::String ("Assistent ") + testmaterial::styleName (s) + ", Verwandelnd: Tonbalance näher am Ziel");
+        }
+
+        // Klangtreue: bis "Ausgewogen" bleibt der Mix, wie er ist (Tonbalance innerhalb der Grenze, Breite gleich, nie leiser)
+        for (int s = 0; s < testmaterial::numStyles; ++s)
+            for (int intensity : { 0, 2 })
+            {
+                const auto mix = testmaterial::make (s, sr, 12.0);
+                AssistantOptions ko;
+                ko.intensity = intensity;
+                ko.loudness = Loudness::loud;
+                const auto kp = propose (mix, sr, ko);
+                const auto after = analyse (render (mix, sr, kp.order, kp.values), sr);
+                auto shift = toneShift (kp.before, after);
+                const float limit = intensity == 0 ? 0.5f : 1.5f;
+                // Erlaubt ist die Grenze plus die gewollte Höhenanhebung (airLift, höchstens 4 dB, unter 2 kHz null)
+                const auto air = airLift (kp.before, kp.target, intensity);
+                float over = 0.0f;
+                // Der EQ hebt Mitte und Seite gleich an. Sitzt die Seite vor allem in den Höhen, steigt ihr Anteil am Ganzen trotzdem.
+                const float mostAir = *std::max_element (air.begin(), air.end());
+                for (int i = 0; i < numPoints; ++i)
+                {
+                    if (! tonePointCounts (kp.before, i)) continue;
+                    const float d = after.tonal[(size_t) i] - kp.before.tonal[(size_t) i], a = air[(size_t) i];
+                    over = juce::jmax (over, d - juce::jmax (limit, a), a - limit - d);
+                }
+                r.check (kp.valid && over <= 0.7f && std::abs (shift.width) <= (intensity == 0 ? 1.0f : 2.2f) + 0.25f * mostAir,
+                         juce::String ("Klangtreue ") + testmaterial::styleName (s) + ", Intensität " + juce::String (intensity) + ": Ton höchstens "
+                         + juce::String (shift.worst, 2) + " dB verschoben, Breite " + juce::String (shift.width, 2) + " dB");
+            }
+        {
+            // Offenheit: dunkler Mix voll, heller Mix gar nicht, Tiefen und Mitten nie
+            const auto& target = genreTargets()[1];
+            Features dark, bright;
+            dark.tonal = bright.tonal = target.tonal;
+            for (int i = 0; i < numPoints; ++i)
+                if (pointHz (i) > 3000.0) { dark.tonal[(size_t) i] -= 3.0f; bright.tonal[(size_t) i] += 4.0f; }
+            const auto up = airLift (dark, target, 2), none = airLift (bright, target, 2);
+            bool lowsFree = true, noneFree = true;
+            float most = 0.0f;
+            for (int i = 0; i < numPoints; ++i)
+            {
+                lowsFree = lowsFree && (pointHz (i) > 2000.0 || up[(size_t) i] == 0.0f);
+                noneFree = noneFree && none[(size_t) i] == 0.0f;
+                most = juce::jmax (most, up[(size_t) i]);
+            }
+            r.check (lowsFree && noneFree && std::abs (most - 4.0f) < 0.05f, "Offenheit: dunkler Mix +4 dB ganz oben, heller Mix nichts, unter 2 kHz nichts");
+        }
+        {
+            auto loudMix = render (testmaterial::make (testmaterial::hiphop, sr, 12.0), sr, { moduleIndex ("max") }, [] {
+                std::array<std::vector<float>, maxModules> v;
+                for (int m = 0; m < numModules(); ++m) v[(size_t) m] = modules()[(size_t) m].defaults();
+                v[(size_t) moduleIndex ("max")][(size_t) modules()[(size_t) moduleIndex ("max")].indexOf ("gain")] = 12.0f;
+                return v; }());
+            const auto kp = propose (loudMix, sr, AssistantOptions());   // Streaming -14, Mix ist schon lauter
+            const float now = analyse (render (loudMix, sr, kp.order, kp.values), sr).integratedLufs;
+            r.check (kp.before.integratedLufs > -13.0f && now >= kp.before.integratedLufs - 0.6f,
+                     "Lauter Mix wird nicht leiser gemacht (" + juce::String (kp.before.integratedLufs, 1) + " -> " + juce::String (now, 1) + " LUFS)");
         }
 
         // Full Scale und eigenes Ziel

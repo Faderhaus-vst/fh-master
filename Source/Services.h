@@ -23,7 +23,7 @@ namespace pbm
         int genre = -1;                 // -1 = erkennen
         juce::String customTarget;      // Name eines eigenen Ziels (leer = Genre)
         int intensity = 2;
-        int loudness = 0;               // Loudness-Enum
+        int loudness = 3;               // Loudness-Enum; neue Instanzen: Laut (-9), alte Projekte behalten ihr gespeichertes Ziel
         float customLufs = -12.0f;
         float listenSeconds = 12.0f;
         bool oneClick = true;           // Ein Klick: Zuhören -> gleich übernehmen; sonst erst nach "Übernehmen"

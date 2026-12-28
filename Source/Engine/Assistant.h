@@ -20,7 +20,13 @@
                               bis das Ziel (Streaming -14 / Laut -9 / Club -6 LUFS, Full Scale, eigenes) auf ±0,3 LU
                               getroffen ist. Ceiling True Peak -1 dBTP (Full Scale: Sample -0,1 dB).
 
-    Intensität (0..4) skaliert EQ-Gains, Breite, Kompression, Clarity, Stabilizer, Soft Clip - nicht die Lautheit. */
+    Intensität (0..4) skaliert EQ-Gains, Breite, Kompression, Clarity, Stabilizer, Soft Clip - nicht die Lautheit.
+
+    Klangtreue: bis "Ausgewogen" (0..2) bleibt der Mix, wie er ist - nur klarer und lauter. Die fertige Kette darf die
+    Tonbalance höchstens um 0,5 / 1 / 1,5 dB verschieben (nachgemessen im Probelauf), Rebalance, Low End, Stabilizer,
+    Sättigung und Breite kommen erst ab "Kräftig" (3 dB) und "Verwandelnd" (6 dB) dazu. Der Master wird nie leiser als
+    der Mix (außer mit eigenem Lautheitsziel). Dazu kommt in den Höhen eine sanfte Anhebung (airLift), wenn der Mix sie verträgt,
+    dazu etwas mehr Anschlag im Bass und leicht offenere Seiten (0 bei "Dezent"). */
 namespace pbm
 {
     /** Lautheitsziel (Zahl im Zustand gespeichert - nur hinten erweitern). Streaming -14, Laut -9, Club -6 LUFS-I,
@@ -73,6 +79,14 @@ namespace pbm
     /** Den Mitschnitt durch eine Kette rechnen (Probelauf, auch für Tests). */
     juce::AudioBuffer<float> render (const juce::AudioBuffer<float>& audio, double sampleRate, const std::vector<int>& order,
                                      const std::array<std::vector<float>, maxModules>& values);
+
+    /** Zählt dieser Punkt für die Klangtreue? 40 Hz..14 kHz und im Mix hörbar vorhanden (höchstens 25 dB unter der stärksten
+        Oktave) - in fast leeren Bereichen wären schon kleinste Reste des Limiters viele dB. */
+    bool tonePointCounts (const Features& mix, int point) noexcept;
+
+    /** Offenheit: sanfte Höhenanhebung (dB je Punkt, ab 2 kHz ansteigend, höchstens 4 dB um 12 kHz bei "Ausgewogen"). Je heller
+        der Mix gegenüber dem Ziel schon ist, desto weniger - ein heller Mix bekommt nichts dazu. */
+    Curve airLift (const Features& mix, const Target&, int intensity) noexcept;
 
     /** Ziellautheit für ein Ziel. */
     float targetLufsFor (const Target&, Loudness, float customLufs) noexcept;

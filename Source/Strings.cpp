@@ -293,7 +293,7 @@ const pb::i18n::Table& masterStrings()
         { "ui.target.tip",    "Tonal target: detected genre, a genre or your own target",
                               "Klang-Ziel: erkanntes Genre, ein Genre oder ein eigenes Ziel" },
         { "ui.loudness.tip",  "Loudness the assistant aims for", "Lautheit, auf die der Assistent zielt" },
-        { "ui.intensity.tip", "How strongly the assistant shapes the track", "Wie stark der Assistent den Track formt" },
+        { "ui.intensity.tip", "How strongly the assistant shapes the track. Up to Balanced your mix keeps its sound and only gets clearer and louder", "Wie stark der Assistent den Track formt. Bis Ausgewogen behält dein Mix seinen Klang und wird nur klarer und lauter" },
         { "ui.lufsSub",       "LUFS · true peak {0}", "LUFS · True Peak {0}" },
         { "ui.moduleLatency", "Module latency {0}", "Modul-Latenz {0}" },
         { "ui.noiseShaping",  "Noise shaping",      "Rauschformung" },

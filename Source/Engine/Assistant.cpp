@@ -10,6 +10,16 @@ namespace pbm
     {
         const float intensityScale[5] = { 0.35f, 0.55f, 0.75f, 1.0f, 1.3f };
 
+        // Klangtreue: so weit darf die fertige Kette die Tonbalance des Mixes höchstens verschieben (dB, 40 Hz..14 kHz)
+        // und so weit die Breite (dB Seite zu Mitte). Bis "Ausgewogen" bleibt der Mix, wie er ist - nur klarer und lauter.
+        const float toneLimitDb[5] = { 0.5f, 1.0f, 1.5f, 3.0f, 6.0f };
+        const float widthLimitDb[5] = { 0.0f, 0.0f, 0.0f, 3.0f, 6.0f };
+        // Klangtreue Stufen, nach dem Hörvergleich 26.12.2026: Anschlag von Kick und Bass (Low End, Contrast in %)
+        // und sanft offenere Seiten (Stereo, Breite in % ab 1 kHz, darunter gut die Hälfte)
+        const float punchContrast[3] = { 0.0f, 12.0f, 22.0f };
+        const float openWidth[3] = { 0.0f, 9.0f, 18.0f };
+        constexpr int reshapeFrom = 3;   // erst ab "Kräftig": Module, die den Mix umbauen (Rebalance, Low End und Breite nach Ziel, Stabilizer, Sättigung)
+
         int typeOf (const char* id) { return moduleIndex (id); }
 
         void setValue (Proposal& p, const char* module, const char* param, float v)
@@ -63,7 +73,7 @@ namespace pbm
         // EQ: 6 Bänder fest (Low Shelf, 4 Bell, High Shelf) + sanfter Low Cut bei 22 Hz
         struct EqBandDef { int type; float hz, q; };
         const EqBandDef eqDefs[6] = { { 1, 90.0f, 0.7f }, { 0, 220.0f, 0.8f }, { 0, 600.0f, 0.8f },
-                                      { 0, 1800.0f, 0.8f }, { 0, 4500.0f, 0.8f }, { 2, 9500.0f, 0.7f } };
+                                      { 0, 1800.0f, 0.8f }, { 0, 4500.0f, 0.8f }, { 2, 7500.0f, 0.7f } };
 
         std::array<float, 6> fitEq (const Curve& desired, double sr, float maxGain)
         {
@@ -96,7 +106,7 @@ namespace pbm
                 }
             }
             for (int r = 0; r < N; ++r)
-                a[(size_t) r][(size_t) r] += 0.8;   // Regularisierung: kleine Gains bevorzugen
+                a[(size_t) r][(size_t) r] += 0.3;   // Regularisierung: kleine Gains bevorzugen
             std::array<float, 6> out {};
             if (solve<N> (a, rhs, g))
                 for (int b = 0; b < N; ++b)
@@ -165,6 +175,34 @@ namespace pbm
     }
 
     //==============================================================================
+    bool tonePointCounts (const Features& mix, int point) noexcept
+    {
+        return pointHz (point) >= 40.0 && pointHz (point) <= 14000.0
+            && mix.tonal[(size_t) point] > *std::max_element (mix.tonal.begin(), mix.tonal.end()) - 25.0f;
+    }
+
+    Curve airLift (const Features& mix, const Target& t, int intensity) noexcept
+    {
+        // Verlauf nach dem Hörvergleich 26.12.2026 (Hip-Hop, Referenz-Mastering): Mitten unberührt, Präsenz leicht, Luft deutlich
+        static const float hz[7] = { 2000.0f, 3150.0f, 5000.0f, 8000.0f, 10000.0f, 12500.0f, 20000.0f };
+        static const float db[7] = { 0.0f, 0.9f, 1.4f, 2.6f, 3.3f, 4.0f, 4.0f };
+        static const float amount[5] = { 0.35f, 0.65f, 1.0f, 1.0f, 1.0f };
+        // Fehlen dem Mix gegen das Ziel Höhen? Ab 0,5 dB darunter voll, ab 2,5 dB darüber gar nicht
+        const float missing = curveMean (t.tonal, 4000.0, 14000.0) - curveMean (mix.tonal, 4000.0, 14000.0);
+        const float scale = amount[jlimit (0, 4, intensity)] * jlimit (0.0f, 1.0f, (missing + 2.5f) / 3.0f);
+        Curve c {};
+        for (int i = 0; i < numPoints; ++i)
+        {
+            const float f = (float) pointHz (i);
+            float v = f >= hz[6] ? db[6] : 0.0f;
+            for (int s = 0; s < 6; ++s)
+                if (f >= hz[s] && f < hz[s + 1])
+                    v = jmap (std::log (f / hz[s]) / std::log (hz[s + 1] / hz[s]), db[s], db[s + 1]);
+            c[(size_t) i] = scale * v;
+        }
+        return c;
+    }
+
     float targetLufsFor (const Target& t, Loudness l, float customLufs) noexcept
     {
         switch (l)
@@ -295,8 +333,14 @@ namespace pbm
                 add (p, "as.genreChosen", { p.target.nameKey });
         }
         const auto& t = p.target;
-        const float k = intensityScale[jlimit (0, 4, o.intensity)];
+        const int level = jlimit (0, 4, o.intensity);
+        const float k = intensityScale[level];
+        const float toneLimit = toneLimitDb[level];
+        const bool reshape = level >= reshapeFrom;
         p.targetLufs = targetLufsFor (t, o.loudness, o.customLufs);
+        // Ein Master wird nie leiser als der Mix. Nur ein selbst eingestelltes Ziel darf auch darunter liegen.
+        if (o.loudness != Loudness::custom && ! o.classicLoudness)
+            p.targetLufs = jmax (p.targetLufs, f.integratedLufs);
         const bool fullScale = o.loudness == Loudness::fullScale;
         p.ceilingDb = fullScale ? -0.1f : -1.0f;
         // Messtest: dichtere Multiband-Einstellung bei lauten Zielen (tuning.density). Gemessen ohne Vorteil
@@ -312,6 +356,7 @@ namespace pbm
             diff[(size_t) i] = t.tonal[(size_t) i] - f.tonal[(size_t) i];
         // Glätten (2/3 Oktave), Korridor abziehen (innerhalb der Toleranz nichts tun)
         Curve desired {};
+        const Curve air = airLift (f, t, level);
         const int span = jmax (1, roundToInt (numPoints / 30.0 * 2.0 / 3.0));
         for (int i = 0; i < numPoints; ++i)
         {
@@ -319,8 +364,10 @@ namespace pbm
             for (int j = jmax (0, i - span); j <= jmin (numPoints - 1, i + span); ++j, ++c)
                 s += diff[(size_t) j];
             const float d = (float) (s / c);
-            const float dead = t.toleranceDb * 0.6f;
-            desired[(size_t) i] = k * (d - jlimit (-dead, dead, d));
+            const float dead = t.toleranceDb * (reshape ? 0.6f : 1.0f);
+            desired[(size_t) i] = jlimit (-toneLimit, toneLimit, k * (d - jlimit (-dead, dead, d)));
+            // Offenheit: nicht auf eine Anhebung obendrauf, nur bis zu ihrer Höhe; eine gewollte Absenkung bleibt erhalten
+            desired[(size_t) i] = desired[(size_t) i] > 0.0f ? jmax (desired[(size_t) i], air[(size_t) i]) : desired[(size_t) i] + air[(size_t) i];
         }
 
         // Befund je Band für die Zusammenfassung
@@ -341,12 +388,9 @@ namespace pbm
                 add (p, "as.balanced");
         }
 
-        std::vector<int> order;
-        if (o.useEq)
+        const auto setEq = [&] (const Curve& wanted)
         {
-            const auto gains = fitEq (desired, sr, 3.0f + 4.0f * k);
-            const int eq = typeOf ("eq");
-            order.push_back (eq);
+            const auto gains = fitEq (wanted, sr, 3.0f + 4.0f * k);
             for (int b = 0; b < 6; ++b)
             {
                 const String id = "b" + String (b + 1) + "_";
@@ -357,15 +401,26 @@ namespace pbm
                 setValue (p, "eq", (id + "q").toRawUTF8(), eqDefs[b].q);
                 setValue (p, "eq", (id + "gain").toRawUTF8(), gains[(size_t) b]);
             }
-            // Band 7: sanfter Low Cut gegen Rumpeln
-            setValue (p, "eq", "b7_used", 1.0f);
-            setValue (p, "eq", "b7_type", 3.0f);
-            setValue (p, "eq", "b7_freq", 22.0f);
-            setValue (p, "eq", "b7_q", 0.707f);
+        };
+
+        std::vector<int> order;
+        if (o.useEq)
+        {
+            order.push_back (typeOf ("eq"));
+            setEq (desired);
+            if (reshape)
+            {
+                // Band 7: sanfter Low Cut gegen Rumpeln. Nimmt tiefen 808s hörbar Sub und dreht die Phase (höhere Spitzen),
+                // deshalb nicht in den klangtreuen Stufen.
+                setValue (p, "eq", "b7_used", 1.0f);
+                setValue (p, "eq", "b7_type", 3.0f);
+                setValue (p, "eq", "b7_freq", 22.0f);
+                setValue (p, "eq", "b7_q", 0.707f);
+            }
         }
 
         //--- Gesangsbalance ----------------------------------------------------------------
-        if (o.useRebalance && t.hasVocal)
+        if (o.useRebalance && t.hasVocal && reshape)
         {
             const float d = t.vocalDb - f.vocalDb;
             if (std::abs (d) > 2.0f)
@@ -377,7 +432,7 @@ namespace pbm
         }
 
         //--- Bass-Kontrolle ------------------------------------------------------------------
-        if (o.useLowEnd)
+        if (o.useLowEnd && reshape)
         {
             const float d = f.band (1) - bandMean (t.tonal, 1);
             if (std::abs (d) > t.toleranceDb)
@@ -398,6 +453,17 @@ namespace pbm
             }
         }
 
+        if (o.useLowEnd && ! reshape && punchContrast[level] > 0.0f && f.band (1) - f.band (2) > 1.0f)
+        {
+            // Nur bei tragendem Bass: Anschläge kommen durch, gehaltene Töne treten etwas zurück
+            order.push_back (typeOf ("low"));
+            setValue (p, "low", "mode", 0.0f);   // Punchy
+            setValue (p, "low", "contrast", punchContrast[level]);
+            setValue (p, "low", "gain", -0.03f * punchContrast[level]);   // Pegel des Bands bleibt, wo er war
+            setValue (p, "low", "low", 30.0f);
+            setValue (p, "low", "high", 160.0f);
+        }
+
         //--- Dynamik -------------------------------------------------------------------------
         if (o.useDynamics)
         {
@@ -410,19 +476,22 @@ namespace pbm
                 order.push_back (mb);
                 static const float att[4] = { 30.0f, 20.0f, 10.0f, 5.0f }, rel[4] = { 200.0f, 150.0f, 100.0f, 80.0f };
                 // lautere Ziele: dichter (tiefere Schwelle, etwas mehr Ratio), damit der Limiter weniger tun muss
-                const float depth = 2.0f + 2.5f * k + jlimit (0.0f, 4.0f, 0.4f * excess) + 1.5f * push;
+                // klangtreue Stufen: nur die Spitzen anfassen, höchstens 2 dB je Band
+                const float depth = reshape ? 2.0f + 2.5f * k + jlimit (0.0f, 4.0f, 0.4f * excess) + 1.5f * push : 1.0f + 2.0f * k;
+                const float ratio = reshape ? 1.3f + 0.9f * k + 0.3f * push : 1.2f + 0.4f * k;
+                const float range = reshape ? 3.0f + 5.0f * k + 1.5f * push : 2.0f;
                 for (int b = 0; b < 4; ++b)
                 {
                     // PB Multiband: Bänder mit eigenen Grenzen ("b1lo"/"b1hi"), lückenlos an den Trennfrequenzen
                     const String id = "b" + String (b + 1);
-                    setValue (p, "mb", (id + "used").toRawUTF8(), 1.0f);
+                    setValue (p, "mb", (id + "used").toRawUTF8(), b == 0 && ! reshape ? 0.0f : 1.0f);   // klangtreu: Kick nicht anfassen
                     setValue (p, "mb", (id + "lo").toRawUTF8(), b == 0 ? 20.0f : x[(size_t) b - 1]);
                     setValue (p, "mb", (id + "hi").toRawUTF8(), b == 3 ? 20000.0f : x[(size_t) b]);
                     setValue (p, "mb", (id + "thr").toRawUTF8(), peaks[(size_t) b] - depth);
-                    setValue (p, "mb", (id + "ratio").toRawUTF8(), 1.3f + 0.9f * k + 0.3f * push);
+                    setValue (p, "mb", (id + "ratio").toRawUTF8(), ratio);
                     setValue (p, "mb", (id + "att").toRawUTF8(), att[b]);
                     setValue (p, "mb", (id + "rel").toRawUTF8(), rel[b]);
-                    setValue (p, "mb", (id + "range").toRawUTF8(), -(3.0f + 5.0f * k + 1.5f * push));
+                    setValue (p, "mb", (id + "range").toRawUTF8(), -range);
                 }
                 if (excess > 1.0f)
                     add (p, "as.dynamic");
@@ -432,7 +501,7 @@ namespace pbm
         }
 
         //--- Glanz ---------------------------------------------------------------------------
-        if (o.useSaturation && o.intensity >= 2)
+        if (o.useSaturation && reshape)
         {
             const float d = f.band (5) - bandMean (t.tonal, 5);
             if (d < -1.0f)
@@ -453,20 +522,28 @@ namespace pbm
         if (o.useImager)
         {
             const float d = t.widthDb - jlimit (-30.0f, 0.0f, f.widthDb);   // dB, die die Seite lauter soll
-            const bool bassWide = f.lowWidthDb > -15.0f;
-            const bool narrow = d > 1.5f && f.widthDb > -28.0f;          // fast Mono: nichts erfinden (nie Stereoize)
-            const bool wide = d < -2.0f;
-            if (narrow || wide || bassWide)
+            const bool bassWide = f.lowWidthDb > (reshape ? -15.0f : -3.0f);   // klangtreu: nur, wenn der Bass kaum noch Mitte hat
+            const bool narrow = reshape && d > 1.5f && f.widthDb > -28.0f;     // fast Mono: nichts erfinden (nie Stereoize)
+            const bool wide = reshape && d < -2.0f;
+            // Klangtreu: Seiten etwas öffnen, nie bei fast Mono und nicht, wenn der Mix schon breit ist (ab -8 dB weniger, ab -5 dB nichts)
+            const float open = reshape || f.widthDb <= -28.0f ? 0.0f : openWidth[level] * jlimit (0.0f, 1.0f, (-5.0f - f.widthDb) / 3.0f);
+            if (narrow || wide || bassWide || open >= 1.0f)
             {
                 order.push_back (typeOf ("img"));
                 if (narrow || wide)
                 {
-                    const float want = jlimit (-6.0f, 4.0f, k * d);
+                    const float want = jlimit (-widthLimitDb[level], jmin (4.0f, widthLimitDb[level]), k * d);
                     const float w = (std::pow (10.0f, want / 20.0f) - 1.0f) * 100.0f;
                     setValue (p, "img", "width2", 0.5f * w);
                     setValue (p, "img", "width3", w);
                     setValue (p, "img", "width4", w);
                     add (p, narrow ? "as.narrow" : "as.wide");
+                }
+                else if (open >= 1.0f)
+                {
+                    setValue (p, "img", "width2", 0.55f * open);
+                    setValue (p, "img", "width3", open);
+                    setValue (p, "img", "width4", open);
                 }
                 if (bassWide)
                 {
@@ -479,7 +556,7 @@ namespace pbm
         }
 
         //--- Stabilizer / Clarity ---------------------------------------------------------
-        if (o.useStabilizer && o.intensity >= 1)
+        if (o.useStabilizer && reshape)   // regelt laufend auf eine Genre-Kurve
         {
             order.push_back (typeOf ("stab"));
             setValue (p, "stab", "target", (float) (p.genre >= 0 ? stabilizerTargetFor (p.genre) : 0));
@@ -488,7 +565,7 @@ namespace pbm
         if (o.useClarity && o.intensity >= 1)
         {
             order.push_back (typeOf ("clar"));
-            setValue (p, "clar", "amount", jmin (0.5f, 0.2f * k));
+            setValue (p, "clar", "amount", jmin (0.5f, 0.4f * k));   // das "klarer": holt nur verdeckte Details, pegelgleich
         }
 
         //--- Lautheit ------------------------------------------------------------------------
@@ -544,7 +621,10 @@ namespace pbm
         float uPrev = 0.0f, lufsPrev = 0.0f;
         bool hasPrev = false;
         AudioBuffer<float> out;
-        for (int pass = 0; pass < 8; ++pass)
+        int toneFixes = 0;
+        const Curve wanted = desired;   // vor den Korrekturen
+        const float loudestPoint = *std::max_element (f.tonal.begin(), f.tonal.end());
+        for (int pass = 0; pass < 10; ++pass)
         {
             if (shouldExit && shouldExit())
                 return {};
@@ -555,11 +635,52 @@ namespace pbm
             if (clipTracksGain)
                 setValue (p, "clip", "ceiling", jlimit (-24.0f, 0.0f, p.ceilingDb - jmax (0.0f, u) + limiterShare));
             out = render (capture, sr, p.order, p.values);
-            const auto lufs = analyse (out, sr).integratedLufs;
+            const auto measured = analyse (out, sr);
+            const auto lufs = measured.integratedLufs;
             ++p.passes;
+
+            // Klangtreue nachmessen: was die ganze Kette (auch Multiband, Clarity, Limiter) über die Grenze hinaus verschiebt,
+            // nimmt der EQ wieder zurück
+            bool toneChanged = false;
+            if (o.useEq && toneFixes < 4)
+            {
+                float worst = 0.0f;
+                Curve over {};
+                for (int i = 0; i < numPoints; ++i)
+                {
+                    // Die Höhenanhebung soll auch ankommen (EQ-Näherung, Multiband und Limiter nehmen etwas davon weg):
+                    // dort engere Untergrenze, auch für leisere Höhen
+                    const float lift = air[(size_t) i];
+                    const bool lifted = lift > 0.1f && pointHz (i) <= 14000.0 && f.tonal[(size_t) i] > loudestPoint - 40.0f;
+                    if (lifted || tonePointCounts (f, i))
+                    {
+                        const float low = lifted ? jmin (wanted[(size_t) i], lift) - jmin (0.3f, toneLimit) : lift - toneLimit;
+                        const float shift = measured.tonal[(size_t) i] - f.tonal[(size_t) i];
+                        over[(size_t) i] = shift - jlimit (jmin (low, lift), jmax (toneLimit, lift), shift);
+                        worst = jmax (worst, std::abs (over[(size_t) i]));
+                    }
+                }
+                if (worst > 0.25f)
+                {
+                    for (int i = 0; i < numPoints; ++i)
+                    {
+                        desired[(size_t) i] -= 1.3f * over[(size_t) i];
+                        if (air[(size_t) i] > 0.0f)   // nie beliebig nachschieben, wenn oben nichts ankommt
+                            desired[(size_t) i] = jmin (desired[(size_t) i], jmax (wanted[(size_t) i], air[(size_t) i]) + 2.0f);
+                    }
+                    setEq (desired);
+                    ++toneFixes;
+                    toneChanged = true;
+                }
+            }
+
             const float err = p.targetLufs - lufs;
             if (std::abs (err) <= 0.3f)
+            {
+                if (toneChanged)
+                    continue;   // Lautheit passt, EQ hat sich geändert: noch einmal rechnen
                 break;
+            }
             float slope = 0.8f;
             if (hasPrev && std::abs (u - uPrev) > 0.05f)
                 slope = jlimit (0.08f, 1.2f, (lufs - lufsPrev) / (u - uPrev));

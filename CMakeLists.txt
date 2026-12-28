@@ -59,6 +59,10 @@ target_sources(PbMasterTest PRIVATE kit/PbPlugin.cpp kit/PbPresets.cpp kit/PbI18
                Source/Strings.cpp ${PBM_MODULE_STRINGS})
 target_link_libraries(PbMasterTest PRIVATE juce::juce_audio_utils)
 target_compile_definitions(PbMasterTest PRIVATE JucePlugin_Name="FH Master" JUCE_USE_MP3AUDIOFORMAT=1 PB_PRO=1 PB_CHAIN=1)
+if(MSVC)
+    # main() hält mehrere MasterDsp (je einige 100 kB) auf dem Stack: 1 MB Standard reicht nicht mehr
+    target_link_options(PbMasterTest PRIVATE "/STACK:8388608")
+endif()
 design_system_add(PbMasterTest)
 
 design_system_add_test()

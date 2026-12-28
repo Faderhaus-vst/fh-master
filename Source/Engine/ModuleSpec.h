@@ -100,7 +100,14 @@ namespace pbm
     void matchCurvesFromString (ModuleDsp*, const juce::String&);
 
     /** Volle Parameter-ID "<modul>_<param>". */
-    inline juce::String paramId (const ModuleInfo& m, const ParamSpec& p) { return m.id + "_" + p.id; }
+    /** Host-ID eines Modul-Parameters: "<modul>_<id>". Ausnahme: ein eigenes "solo" des Plugins (Low End, Spectral, Bass Control)
+        hätte dieselbe ID wie das Solo des Moduls in der Kette (soloId) und heißt daher "<modul>_inner_solo". Das Modul-Solo behält
+        seine ID, denn dessen Wert steht in alten Projekten; das innere Solo kommt dort aus dem Zustand des Plugins (EMBEDDED). */
+    inline juce::String paramId (const ModuleInfo& m, const ParamSpec& p)
+    {
+        const bool taken = p.id == "solo" || p.id == "on" || p.id == "pos";
+        return m.id + (taken ? "_inner_" : "_") + p.id;
+    }
     inline juce::String onId (const ModuleInfo& m)   { return m.id + "_on"; }
     inline juce::String soloId (const ModuleInfo& m) { return m.id + "_solo"; }
     inline juce::String posId (const ModuleInfo& m)  { return m.id + "_pos"; }
